@@ -3,6 +3,7 @@ import random
 
 from common.graph import validar_y_evaluar
 from common.pareto import filtrar_pareto, insertar_en_frente
+from geo_heuristic.solver import resolver_geo_heuristica
 
 EPS = 1e-9
 
@@ -28,7 +29,6 @@ def _elegir_estacion(instancia, actual, objetivo, bateria, pesos, prohibidas):
         if bateria + EPS < a_est["consumption"]:
             continue
 
-        # Priorizamos estaciones desde las que se llega al objetivo con margen seguro
         if bateria_max + EPS >= est_obj["consumption"] + margen_obj:
             score = (
                 wd * (a_est["distance"] + est_obj["distance"])
@@ -38,7 +38,6 @@ def _elegir_estacion(instancia, actual, objetivo, bateria, pesos, prohibidas):
                 mejor_score_llegada = score
                 mejor_con_llegada = est
         else:
-            # Si ninguna llega en un salto, nos acercamos al objetivo
             if est_obj["distance"] < mejor_dist_acerc:
                 mejor_dist_acerc = est_obj["distance"]
                 mejor_acercamiento = est
@@ -89,7 +88,6 @@ def _decodificar_permutacion(instancia, orden_destinos, pesos):
         bateria -= arista["consumption"]
         actual = dest
 
-    # Vuelta al hub (con recarga intermedia si no da la batería)
     usadas_vuelta = set()
     while True:
         arista_hub = instancia["edges"].get(actual, {}).get(hub)
@@ -125,16 +123,13 @@ def _generar_vecino(perm, rng):
     nueva = list(perm)
     movimiento = rng.random()
 
-    if movimiento < 0.5:
-        # 2-opt: invierte un subsegmento de la ruta
+    if movimiento < 0.55:
         i, j = sorted(rng.sample(range(n), 2))
         nueva[i : j + 1] = reversed(nueva[i : j + 1])
-    elif movimiento < 0.8:
-        # Swap: intercambia dos destinos
+    elif movimiento < 0.80:
         i, j = rng.sample(range(n), 2)
         nueva[i], nueva[j] = nueva[j], nueva[i]
     else:
-        # Insert: saca un destino y lo mete en otra posición
         i, j = rng.sample(range(n), 2)
         elem = nueva.pop(i)
         nueva.insert(j, elem)
@@ -150,18 +145,25 @@ def _energia(objetivos, pesos, escalas):
     )
 
 
+def _extraer_orden_destinos(instancia, ruta):
+    return [n for n in ruta if instancia["nodes"][n]["kind"] == "delivery"]
+
+
 def resolver_simulated_annealing(
     instancia,
     seed=42,
-    temp_inicial=0.25,
+    temp_inicial=0.20,
     temp_final=0.0005,
-    alpha=0.996,
+    alpha=0.9985,
 ):
     rng = random.Random(seed)
     destinos = list(instancia["deliveries"])
     frente = []
 
-    # Perfiles de pesos para explorar toda la frontera (distancia, riesgo, recargas)
+    # Semillas iniciales sacadas de la heurística geométrica para refinarlas
+    base_geo = resolver_geo_heuristica(instancia)
+    ordenes_base = [_extraer_orden_destinos(instancia, s["route"]) for s in base_geo]
+
     perfiles = [
         (1.0, 0.0, 0.0),
         (0.0, 1.0, 0.0),
@@ -170,19 +172,22 @@ def resolver_simulated_annealing(
         (0.5, 0.5, 0.0),
         (0.5, 0.2, 0.3),
         (0.2, 0.5, 0.3),
+        (0.34, 0.33, 0.33),
     ]
 
-    for pesos in perfiles:
-        perm_actual = list(destinos)
-        rng.shuffle(perm_actual)
+    for idx, pesos in enumerate(perfiles):
+        # Alternamos arranques refinando soluciones geométricas y arranques aleatorios
+        if ordenes_base and idx % 2 == 0:
+            perm_actual = list(ordenes_base[(idx // 2) % len(ordenes_base)])
+        else:
+            perm_actual = list(destinos)
+            rng.shuffle(perm_actual)
 
         sol_actual = _decodificar_permutacion(instancia, perm_actual, pesos)
         if sol_actual is None:
             continue
 
         insertar_en_frente(frente, sol_actual)
-
-        # Escala basada en la solución inicial para que la temperatura funcione igual con cualquier N
         escalas = (
             max(sol_actual["objectives"][0], 1.0),
             max(sol_actual["objectives"][1], 1.0),
@@ -203,8 +208,7 @@ def resolver_simulated_annealing(
                 if delta <= 0.0 or entro_en_frente:
                     aceptar = True
                 else:
-                    prob = math.exp(-delta / temp)
-                    aceptar = rng.random() < prob
+                    aceptar = rng.random() < math.exp(-delta / temp)
 
                 if aceptar:
                     perm_actual = perm_vecina
@@ -213,7 +217,6 @@ def resolver_simulated_annealing(
 
             temp *= alpha
 
-    # Validación final completa (geometría + batería + todos los destinos)
     validas = []
     for sol in filtrar_pareto(frente):
         objs = validar_y_evaluar(instancia, sol["route"], comprobar_geometria=True)

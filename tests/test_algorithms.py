@@ -46,7 +46,7 @@ def test_exact_bb_optimo_en_instancia_pequena(tmp_path):
     # Instancia pequeña (N=4) para verificar que exact_bb termina en estado optimal
     datos = {
         "name": "mini_n4",
-        "battery_capacity": 80.0,
+        "battery_capacity": 120.0,
         "base_risk_rate": 0.1,
         "consumption_rate": 1.0,
         "nodes": [
@@ -89,3 +89,4 @@ def test_exact_bb_con_timeout_en_n10():
     frente, info = resolver_branch_and_bound(inst, time_limit=1.0, devolver_info=True)
     assert info["status"] in ("optimal", "timeout")
     _comprobar_frente(inst, frente)
+
